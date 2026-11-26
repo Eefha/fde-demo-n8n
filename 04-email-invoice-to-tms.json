@@ -7,7 +7,7 @@
       "parameters": {
         "downloadAttachments": true,
         "options": {
-          "customEmailConfig": "[[\"SINCE\",\"2026-11-22\"],[\"FROM\",\"1164950057@qq.com\"]]",
+          "customEmailConfig": "[[\"SINCE\",\"2026-11-22\"],[\"FROM\",\"demo@example.com\"]]",
           "forceReconnect": 1,
           "trackLastMessageId": true
         }

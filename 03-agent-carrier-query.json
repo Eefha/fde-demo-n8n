@@ -165,8 +165,8 @@
     },
     {
       "parameters": {
-        "fromEmail": "1164950057@qq.com",
-        "toEmail": "1164950057@qq.com",
+        "fromEmail": "demo@example.com",
+        "toEmail": "demo@example.com",
         "subject": "=船司查询结果：{{ $now.format('MM-dd HH:mm') }}",
         "emailFormat": "text",
         "text": "={{ $json.output }}",
