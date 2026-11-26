@@ -1,0 +1,229 @@
+{
+  "id": "aUAuZhnWA12MSYs7",
+  "name": "邮件账单入账（QQ 邮箱 → n8n IMAP → PDF 抽字段 → TMS）",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "downloadAttachments": true,
+        "options": {
+          "customEmailConfig": "[[\"SINCE\",\"2026-11-22\"],[\"FROM\",\"1164950057@qq.com\"]]",
+          "forceReconnect": 1,
+          "trackLastMessageId": true
+        }
+      },
+      "id": "n-imap",
+      "name": "收邮件 · QQ IMAP",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2.2,
+      "position": [
+        32,
+        160
+      ],
+      "credentials": {
+        "imap": {
+          "id": "GkzIGPzaSy8r0yiH",
+          "name": "IMAP account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst out = [];\n\n// 邮件头里的中文文件名常是 RFC2047 编码：=?utf-8?B?5paw5LyB6Iiq...?=\n// 不解码的话，原件留档会变成一串乱码文件名，审计时对不上。\nfunction decodeName(s) {\n  if (!s) return s;\n  return String(s).replace(/=\\?[^?]+\\?([BbQq])\\?([^?]*)\\?=/g, (m, enc, body) => {\n    try {\n      if (enc.toUpperCase() === 'B') return Buffer.from(body, 'base64').toString('utf8');\n      return decodeURIComponent(\n        body.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, '%$1')\n      );\n    } catch (e) {\n      return m;\n    }\n  });\n}\n\nfor (const item of items) {\n  const bin = item.binary || {};\n  const j = item.json || {};\n  const keys = Object.keys(bin);\n  let found = false;\n\n  for (const key of keys) {\n    const b = bin[key] || {};\n    const name = decodeName(b.fileName) || (key + '.pdf');\n    // 不要只靠「后缀 / mimeType」判断是不是 PDF。\n    // QQ 邮箱发出去的 PDF，BODYSTRUCTURE 里是\n    //   (\"APPLICATION\" \"OCTET-STREAM\" (... \"name\" \"=?utf-8?B?5paw...\") ...)\n    // —— 类型是 octet-stream，文件名是 RFC2047 编码，后缀根本读不出来。\n    // 判断不出类型时不要丢：有附件就往下送，让 8089 的抽取器真读文件，\n    // 由它来判定「这是不是一张能解析的账单」，n8n 不在这里猜格式。\n    const byName = /\\.pdf$/i.test(name) || /pdf/i.test(name);\n    const byType = /pdf/i.test(b.mimeType || '') || /octet-stream/i.test(b.mimeType || '');\n    const isPdf = byName || byType || keys.length === 1;\n    if (!isPdf) continue;\n    found = true;\n    out.push({\n      json: {\n        from: j.from || '',\n        subject: j.subject || '（手动触发：本地样本）',\n        mailDate: j.date || new Date().toISOString(),\n        filename: name,\n      },\n      // 原样引用整个 binary 对象，n8n 自己知道怎么把它变成字节流\n      binary: { data: b },\n    });\n  }\n\n  // 收到邮件但没有 PDF：不静默丢弃，往前送一条让最后统计能报出来\n  if (!found) {\n    out.push({\n      json: {\n        from: j.from || '', subject: j.subject || '', noAttachment: true,\n        reason: keys.length ? '附件不是 PDF' : '这封邮件没有附件',\n      },\n    });\n  }\n}\n\nreturn out;\n"
+      },
+      "id": "n-split",
+      "name": "拆出 PDF 附件",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        464,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8089/api/upload",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "from",
+              "value": "={{ $json.from }}"
+            },
+            {
+              "name": "subject",
+              "value": "={{ $json.subject }}"
+            },
+            {
+              "name": "mailDate",
+              "value": "={{ $json.mailDate }}"
+            },
+            {
+              "name": "filename",
+              "value": "={{ $json.filename }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-LLM-Key",
+              "value": "={{ $env.LLM_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "n-ingest",
+      "name": "PDF 抽字段（8089）",
+      "notesInFlow": true,
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        704,
+        208
+      ],
+      "notes": "解析引擎在 8089 内部决定：有 key 走大模型，模型超时/鉴权失败自动回落规则。key 由 n8n 环境变量 LLM_API_KEY 注入，走 X-LLM-Key 头传过去，工作流里不存明文。"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ok-true",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "n-if",
+      "name": "识别成功？",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        928,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8080/api/billings",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ bl: $json.fields.bl, invoiceNo: $json.fields.invoiceNo || '', supplier: $json.fields.supplier || '', total: $json.fields.total, items: $json.fields.items, confidence: $json.confidence, textLayer: $json.textLayer, source: 'email', file: $json.filename, mail: $json.mail }) }}",
+        "options": {}
+      },
+      "id": "n-book",
+      "name": "入账 TMS（8080）",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1168,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst rows = items.map((it) => {\n  const j = it.json || {};\n  return {\n    bl: j.bl || '',\n    filename: j.filename || '',\n    from: (j.mail && j.mail.from) || j.from || '',\n    subject: (j.mail && j.mail.subject) || j.subject || '',\n    confidence: j.confidence,\n    reason: j.noAttachment ? j.reason : ((j.warnings || []).join('；') || '抽取结果不完整'),\n  };\n});\nreturn rows.map((r) => ({ json: r }));\n"
+      },
+      "id": "n-manualtodo",
+      "name": "转人工待办",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1168,
+        336
+      ]
+    }
+  ],
+  "connections": {
+    "收邮件 · QQ IMAP": {
+      "main": [
+        [
+          {
+            "node": "拆出 PDF 附件",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "拆出 PDF 附件": {
+      "main": [
+        [
+          {
+            "node": "PDF 抽字段（8089）",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF 抽字段（8089）": {
+      "main": [
+        [
+          {
+            "node": "识别成功？",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "识别成功？": {
+      "main": [
+        [
+          {
+            "node": "入账 TMS（8080）",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "转人工待办",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "pinData": {},
+  "versionId": "73a66275-4a84-4b64-bffc-218dea52d036",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

@@ -1,0 +1,278 @@
+{
+  "id": "5jtk4Oqdx69vj2bm",
+  "name": "每日0900 · 客户轨迹推送（n8n 定时 → 影刀微信 → 客户手机）",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "n-sched",
+      "name": "定时 每日0900",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        180
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "n-manual",
+      "name": "手动触发 · 演示用",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "path": "push-daily",
+        "httpMethod": "POST",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "n-hook",
+      "name": "外部调用（POST）",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        600
+      ],
+      "webhookId": "35e63253-5ad1-41b1-ac71-b2346a7cd408"
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:8080/api/shipments",
+        "options": {}
+      },
+      "id": "n-tms",
+      "name": "取运单与轨迹",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        280,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:8086/api/last",
+        "options": {}
+      },
+      "id": "n-pod",
+      "name": "取POD台账",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        280,
+        440
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "n-merge",
+      "name": "合并两路数据",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// 按客户组包：一个客户 = 一条微信消息\n// 客户归属来自 POD/订单台账（已归档回单 + 缺席清单里都有客户名）\nconst tms = $('取运单与轨迹').first().json;\nconst pod = $('取POD台账').first().json;\n\nconst ships = (tms && tms.items) || [];\nconst custOf = {};\nconst missOf = {};\n\nfor (const it of (pod && pod.items) || []) {\n  const f = it.fields || {};\n  if (f.bl && f.customer) custOf[f.bl] = f.customer;\n}\nfor (const m of (pod && pod.missing) || []) {\n  if (m.bl && m.customer) {\n    custOf[m.bl] = m.customer;\n    missOf[m.bl] = m;          // 派送了但签收单没回传，是今天要催的事\n  }\n}\n\n// 演示用联系人。真实环境从客户主数据取，不写死在流程里\nconst CONTACT = { '客户A': '客户A-张经理', '客户B': '客户B-李经理', '客户C': '客户C-王经理' };\n\nconst d = new Date();\nconst p2 = (n) => String(n).padStart(2, '0');\nconst mmdd = p2(d.getMonth() + 1) + '-' + p2(d.getDate());\nconst batchId = 'PUSH-' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + p2(d.getHours()) + p2(d.getMinutes());\n\n// 按客户分组\nconst groups = {};\nfor (const s of ships) {\n  const c = custOf[s.bl] || '未归属';\n  (groups[c] = groups[c] || []).push(s);\n}\n\nconst shortRoute = (r) => String(r || '').replace('深圳', '').replace(/\\s*→\\s*/, '→');\n\nfunction lineOf(s) {\n  const t = s.track;\n  const at = t && t.nodeAt ? String(t.nodeAt).slice(5, 16) : '';\n  const eta = s.eta ? String(s.eta).slice(5) : '';\n  // 还没抓到节点的票不能只写「待同步」，客户会以为我们什么都没做；\n  // 给 ETA，让每条消息都有可读信息\n  if (!t) {\n    return '· ' + s.bl + ' ' + shortRoute(s.route) + '｜暂无节点更新' + (eta ? ' · ETA ' + eta : '');\n  }\n  const flag = String(t.node).indexOf('查验') >= 0 ? ' ⚠' : '';\n  return '· ' + s.bl + ' ' + shortRoute(s.route) + '｜' + t.node + (at ? ' ' + at : '') + flag;\n}\n\nconst out = [];\nfor (const c of Object.keys(groups)) {\n  const list = groups[c];\n  const todo = [];\n  for (const s of list) {\n    const m = missOf[s.bl];\n    if (m) {\n      todo.push('· ' + s.bl + ' 已于 ' + m.deliveredAt + ' 派送至 ' + m.warehouse + '，签收单超期 ' + m.overdue + ' 天未回传');\n    }\n  }\n  const contact = CONTACT[c] || (c + '-对接人');\n  const who = contact.split('-')[1] || '您好';\n  const text = '【新企航 · 在途日报 ' + mmdd + '】\\n' +\n    who + '，您名下 ' + list.length + ' 票：\\n\\n' +\n    list.map(lineOf).join('\\n') +\n    (todo.length ? '\\n\\n⚠ 需您处理 ' + todo.length + ' 项：\\n' + todo.join('\\n') : '') +\n    '\\n\\n回复 T 查看逐票节点，回复 1 转人工客服。';\n\n  out.push({\n    json: {\n      batchId: batchId,\n      customer: c,\n      to: contact,\n      title: c + ' · ' + list.length + ' 票',\n      bls: list.map((s) => s.bl),\n      count: list.length,\n      text: text,\n      summary: {\n        moved: list.filter((s) => s.track).length,\n        risk: list.filter((s) => s.track && String(s.track.node).indexOf('查验') >= 0).length,\n        todo: todo.length\n      }\n    }\n  });\n}\n\nif (!out.length) {\n  throw new Error('没有可推送的运单：请确认 TMS(8080) 有运单、POD 台账(8086) 已跑过一轮');\n}\nreturn out;\n"
+      },
+      "id": "n-group",
+      "name": "按客户组包",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8088/api/send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "n-send",
+      "name": "发送微信（影刀）",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// 收齐每个客户的发送回执，汇总成一批\nconst rows = $input.all().map((r) => r.json);\nconst ok = rows.filter((r) => r.ok).length;\nconst failed = rows.filter((r) => !r.ok).length;\nconst first = $('按客户组包').first().json;\n\nreturn [{\n  json: {\n    batchId: first.batchId,\n    total: rows.length,\n    ok: ok,\n    failed: failed,\n    source: 'n8n',\n    note: failed ? (failed + ' 条发送失败，需人工重试') : ('已送达 ' + ok + ' 位客户')\n  }\n}];\n"
+      },
+      "id": "n-sum",
+      "name": "汇总回执",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8088/api/batch",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "n-ack",
+      "name": "回写回执",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1460,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "定时 每日0900": {
+      "main": [
+        [
+          {
+            "node": "取运单与轨迹",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "取POD台账",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "手动触发 · 演示用": {
+      "main": [
+        [
+          {
+            "node": "取运单与轨迹",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "取POD台账",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "外部调用（POST）": {
+      "main": [
+        [
+          {
+            "node": "取运单与轨迹",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "取POD台账",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "取运单与轨迹": {
+      "main": [
+        [
+          {
+            "node": "合并两路数据",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "取POD台账": {
+      "main": [
+        [
+          {
+            "node": "合并两路数据",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "合并两路数据": {
+      "main": [
+        [
+          {
+            "node": "按客户组包",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "按客户组包": {
+      "main": [
+        [
+          {
+            "node": "发送微信（影刀）",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "发送微信（影刀）": {
+      "main": [
+        [
+          {
+            "node": "汇总回执",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "汇总回执": {
+      "main": [
+        [
+          {
+            "node": "回写回执",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "versionId": "a8a7857d-a204-4d62-9a0f-8b407837114a",
+  "meta": {}
+}

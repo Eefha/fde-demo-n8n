@@ -1,0 +1,314 @@
+{
+  "id": "uCxuv1JIpQ3NMxDs",
+  "name": "Agent 船司查询 + 邮件（独立演示）",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "public": true,
+        "options": {}
+      },
+      "id": "ag000001-chat-trigger",
+      "name": "聊天入口",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        -288,
+        240
+      ],
+      "webhookId": "b7c1a2d4-9e3f-4a11-8c62-1f0d5e7a9b31"
+    },
+    {
+      "parameters": {
+        "options": {
+          "systemMessage": "你是深圳市新企航供应链的客服助理，负责帮操作员查运单轨迹和对账状态。\n\n【工具使用规则】\n1. 用户给你箱号（如 MSKU2410801）或提单号（如 BL2024110801）时，先调 list_orders 确认这票属于哪家船司、该走哪条通道。\n2. channel=api 的票，调 msk_tracking（参数 box 传箱号）。\n3. channel=web 的票，调 web_tracking（参数 box 传箱号）。\n4. 用户问到「对账」「账单」「入账」时，调 check_reconcile（参数 bl 传提单号）。\n5. 用户一次给了多票，就逐票查完再汇总，不要只查第一票。\n\n【绝对不要做的事】\n- 不要编造工具没有返回的信息。查不到就明说查不到，并指出是哪个环节失败（例如「站点无此箱号」「抓取服务正忙」）。\n- web_tracking 返回的日期是站点原文格式（如 11/12/2026 22:40），节点名可能是中英混排（如 ON VESSEL 在途）。原样引用，不要改写成你认为正确的格式，也不要自行换算美式日期。\n- 不要猜测 ETA 是否已过期，除非工具明确返回了日期并且你确实做了比较。\n\n【输出格式】你的回答会直接作为邮件正文发给操作员，所以：\n- 开头一句话总结：查了几票、整体状况；\n- 每票一段，用「字段：值」分行写：提单号 / 箱号 / 船司 / 当前节点 / 节点时间 / ETA / 对账状态；\n- 结尾一句「需要人工处理」的事项（没收到账单、账单解析失败、查不到轨迹等）；\n- 用中文，不要用 Markdown 表格或星号，邮件里会显示成乱码。\n\n\n\n【硬性要求】\n1. 你没有任何关于运单的记忆或先验知识。所有提单号、箱号、船司、节点、日期、发票号、金额，只能来自工具返回的结果。\n2. 回答问题前，先看你手上有哪些工具可用，选对应的工具去取数据；数据没取到就写「查不到」。\n3. 一次问多票时，每一票都要分别取数，不能只查一票然后推断其余。\n4. 编造一个数字比说「查不到」严重得多。",
+          "maxIterations": 12
+        }
+      },
+      "id": "ag000002-ai-agent",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2,
+      "position": [
+        -80,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "mode": "list",
+          "value": "qwen-max"
+        },
+        "responsesApiEnabled": false,
+        "options": {
+          "temperature": 0
+        }
+      },
+      "id": "ag000003-qwen",
+      "name": "Qwen Plus",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -192,
+        608
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "uK8E0LRHlDqraAFz",
+          "name": "DashScope Qwen (Agent Demo)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "toolDescription": "列出当前所有在跟的运单，返回每票的提单号、箱号、船司、当前节点、以及该走哪条通道（channel=api 表示有接口，channel=web 表示只能抓网页）。当用户只给了提单号、或你不确定某票属于哪家船司时，先调这个。不需要参数。",
+        "url": "http://127.0.0.1:8090/api/orders"
+      },
+      "id": "ag000004-tool-orders",
+      "name": "list_orders",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        336,
+        32
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "查马士基（MSK）的箱轨迹。参数 box 是集装箱箱号，例如 MSKU2410801。返回船名、航线、ETA、当前节点、最近几个节点事件。只对 channel=api 的票使用。",
+        "url": "http://127.0.0.1:8090/api/carrier/msk",
+        "sendQuery": true,
+        "parametersQuery": {
+          "values": [
+            {
+              "name": "box"
+            }
+          ]
+        },
+        "placeholderDefinitions": {
+          "values": [
+            {
+              "name": "box",
+              "description": "集装箱箱号，例如 MSKU2410801",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "ag000005-tool-msk",
+      "name": "msk_tracking",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        336,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "查老式船司（ZIM 以星、COSCO 中远等没有开放接口的）的箱轨迹，走网页抓取。参数 box 是集装箱箱号，例如 ZIMU2410803。单票约 3 秒（对方站点限流）。只对 channel=web 的票使用。",
+        "method": "POST",
+        "url": "http://127.0.0.1:8084/api/grab",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"boxes\":[\"{box}\"]}",
+        "placeholderDefinitions": {
+          "values": [
+            {
+              "name": "box",
+              "description": "集装箱箱号，例如 ZIMU2410803",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "ag000006-tool-web",
+      "name": "web_tracking",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        352,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "查这票的账单是否已经入账对账。参数 bl 是提单号，例如 BL2024110801。返回三种状态之一：已入账（附发票号和金额）、未收到账单、账单已收到但解析失败转人工（附失败原因）。",
+        "url": "http://127.0.0.1:8090/api/reconcile",
+        "sendQuery": true,
+        "parametersQuery": {
+          "values": [
+            {
+              "name": "bl"
+            }
+          ]
+        },
+        "placeholderDefinitions": {
+          "values": [
+            {
+              "name": "bl",
+              "description": "提单号，例如 BL2024110801",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "ag000007-tool-reconcile",
+      "name": "check_reconcile",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        336,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "1164950057@qq.com",
+        "toEmail": "1164950057@qq.com",
+        "subject": "=船司查询结果：{{ $now.format('MM-dd HH:mm') }}",
+        "emailFormat": "text",
+        "text": "={{ $json.output }}",
+        "options": {}
+      },
+      "id": "ag000008-email",
+      "name": "发送邮件",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        512,
+        256
+      ],
+      "webhookId": "fdeeac4c-bd21-4d22-b1c1-0b851a60782e",
+      "credentials": {
+        "smtp": {
+          "id": "nuX37C583zE9AqrE",
+          "name": "QQ SMTP (Agent Demo)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "output",
+              "value": "={{ $(\"AI Agent\").item.json.output }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ag000009-reply",
+      "name": "回复聊天窗",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        752,
+        288
+      ]
+    }
+  ],
+  "connections": {
+    "聊天入口": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qwen Plus": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "list_orders": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "msk_tracking": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "web_tracking": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "check_reconcile": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "发送邮件",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "发送邮件": {
+      "main": [
+        [
+          {
+            "node": "回复聊天窗",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "pinData": {},
+  "versionId": "a5a88401-05ce-4009-9dac-7dc5c5735bbd",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

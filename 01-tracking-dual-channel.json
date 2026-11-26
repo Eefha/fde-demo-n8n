@@ -1,0 +1,213 @@
+{
+  "id": "jU67B6GpZBTmq2iP",
+  "name": "轨迹批量抓取 · 双通道（接口 + 网页）",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "trg-0001",
+      "name": "手动触发",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:8080/api/tracking/pending",
+        "options": {}
+      },
+      "id": "http-0002",
+      "name": "取待抓取清单",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 只处理 source=api 的那 5 票（马士基），有 JSON 接口，直接请求\nconst pending = $('取待抓取清单').first().json;\nconst list = (pending.items || []).filter(x => x.source === 'api');\nif (!list.length) return [];\n\nconst login = await this.helpers.httpRequest({\n  method: 'POST',\n  url: 'http://localhost:8081/api/login',\n  body: { account: 'n8n_bot' },\n  json: true\n});\n\nconst out = [];\nfor (const s of list) {\n  try {\n    const t = await this.helpers.httpRequest({\n      method: 'GET',\n      url: 'http://localhost:8081/api/tracking/' + s.boxNo,\n      headers: { Authorization: 'Bearer ' + login.token },\n      json: true\n    });\n    const last = t.events[t.events.length - 1];\n    out.push({ json: {\n      bl: s.bl, container: s.boxNo, carrier: s.carrier,\n      node: last.node, nodeAt: last.time, eta: t.eta,\n      source: 'carrier-api',\n      raw: last.node + ' | ' + last.time\n    }});\n  } catch (e) {\n    out.push({ json: { bl: s.bl, container: s.boxNo, source: 'carrier-api',\n      error: String((e && e.message) || e) } });\n  }\n}\nreturn out;"
+      },
+      "id": "code-0003",
+      "name": "抓接口 5 票",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:8084/api/grab",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "exe-0004",
+      "name": "抓网页 5 票",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        460
+      ],
+      "notes": "无接口的船司站：调本地抓取服务 8084。登录、3 秒间隔、限流重试都封在服务里，工作流只管编排。 【容错】服务没起时跳过，不阻断接口通道。 【容错】服务没起时跳过，不阻断接口通道。",
+      "notesInFlow": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 网页通道是「补充通道」：8084 抓取服务没起、或船司站临时不可用时，不能把整条流程带崩。\n// 接口通道照常落库；网页通道有数据就合并。跳过原因写进日志，不静默吞掉。\nconst first = $input.first();\nconst d = (first && first.json) || {};\n\n// HTTP 节点设成「失败也继续」时，错误对象会放在 error 字段\nif (d.error) {\n  console.log('[网页通道跳过] 8084 未响应：' + (d.error.message || JSON.stringify(d.error)));\n  return [];\n}\n\n// 抓取服务自己报的阶段错误（登录失败、限流等）\nif (d.stage) {\n  console.log('[网页通道跳过] 抓取失败于 ' + d.stage + '：' + (d.error || '') + ' ' + (d.note || ''));\n  return [];\n}\n\nconst items = d.items || [];\nif (!items.length) {\n  console.log('[网页通道] 返回 0 票');\n  return [];\n}\n\nreturn items.map(x => ({ json: {\n  bl: x.bl, container: x.container, node: x.node,\n  nodeAt: x.nodeAt, eta: x.eta, source: 'carrier-web',\n  raw: x.raw\n}}));"
+      },
+      "id": "code-0005",
+      "name": "解析网页结果",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "options": {}
+      },
+      "id": "mrg-0006",
+      "name": "合并两路",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        900,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 两路都到这，格式不一样：接口是 ISO，网页是 MM/DD/YYYY\nfunction toIso(s) {\n  if (!s) return null;\n  const m = String(s).match(/^(\\d{2})\\/(\\d{2})\\/(\\d{4})(?:\\s+(\\d{2}):(\\d{2}))?$/);\n  if (!m) return String(s).replace(' ', 'T');\n  return m[3] + '-' + m[1] + '-' + m[2] + 'T' + (m[4] || '00') + ':' + (m[5] || '00') + ':00';\n}\n\nconst all = $input.all().map(i => i.json);\nconst rows = all.filter(x => x && !x.error && x.bl);\nconst dropped = all.filter(x => x && x.error);\n\n// source 必须逐票带走：接口那 5 票是 carrier-api，网页那 5 票是 carrier-web。\n// 全部写成 mixed 的话，TMS 后台和核对页都分不出哪票走哪条通道。\nconst items = rows.map(x => ({\n  bl: x.bl,\n  container: x.container,\n  node: x.node,\n  nodeAt: toIso(x.nodeAt),\n  eta: toIso(x.eta),\n  source: x.source || 'unknown',\n  raw: x.raw\n}));\n\n// 批次号用本地时间，前缀 N8N 让 TMS 能显示「谁写的」。\nfunction stamp() {\n  const d = new Date();\n  const p = n => String(n).padStart(2, '0');\n  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) +\n         p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());\n}\n\nreturn [{ json: {\n  batchId: 'N8N-' + stamp(),\n  source: 'mixed',\n  itemCount: items.length,\n  droppedCount: dropped.length,\n  items\n}}];"
+      },
+      "id": "code-0007",
+      "name": "清洗与组包",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8080/api/tracking/bulk",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "http-0008",
+      "name": "写入 TMS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "取待抓取清单": {
+      "main": [
+        [
+          {
+            "node": "抓接口 5 票",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "抓网页 5 票",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "抓接口 5 票": {
+      "main": [
+        [
+          {
+            "node": "合并两路",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "抓网页 5 票": {
+      "main": [
+        [
+          {
+            "node": "解析网页结果",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "解析网页结果": {
+      "main": [
+        [
+          {
+            "node": "合并两路",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "合并两路": {
+      "main": [
+        [
+          {
+            "node": "清洗与组包",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "清洗与组包": {
+      "main": [
+        [
+          {
+            "node": "写入 TMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "手动触发": {
+      "main": [
+        [
+          {
+            "node": "取待抓取清单",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "pinData": {},
+  "versionId": "c9adf456-a46b-478f-a634-7a573001af6f",
+  "meta": {}
+}
